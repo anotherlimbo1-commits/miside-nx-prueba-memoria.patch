@@ -1,0 +1,52 @@
+name: Compilar MiSide NX
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [original, parche]
+    steps:
+      - name: Herramientas
+        run: |
+          apt-get update
+          apt-get install -y git curl unzip imagemagick
+          dkp-pacman -Sy --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat
+
+      - name: Descargar este repositorio
+        uses: actions/checkout@v4
+        with:
+          path: mio
+
+      - name: Descargar el port (v1.0.1)
+        run: |
+          git clone https://github.com/BanhMi93P/miside-nx port
+          git -C port checkout v1.0.1
+
+      - name: Aplicar parche
+        if: matrix.version == 'parche'
+        run: git -C port apply "$GITHUB_WORKSPACE/mio/miside-nx-prueba-memoria.patch"
+
+      - name: Descargar Mesa 26.2.4 (Vulkan)
+        run: |
+          curl -fsSL -o mesa.zip https://github.com/aeon1911/RDoom-NX/releases/download/deps-mesa-26.2.4-606441c9/mesa-26.2.4-switch-unified-horizon-sdk-606441c9.zip
+          echo "937cbda82d411c3ca909aa977b3ced82d4e6070046ab016911b1ce84e58ca392  mesa.zip" | sha256sum -c
+          unzip -q mesa.zip -d "$DEVKITPRO/mesa-switch-sdk"
+
+      - name: Compilar
+        run: |
+          cd port
+          mkdir -p temp
+          convert icon.png -background black -flatten -resize '256x256!' temp/icon.jpg
+          make -j4
+
+      - name: Guardar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: miside_nx-${{ matrix.version }}
+          path: port/temp/miside_nx.nro
