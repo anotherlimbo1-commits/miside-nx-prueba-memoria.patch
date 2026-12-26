@@ -7,112 +7,56 @@ jobs:
   compilar:
     runs-on: ubuntu-latest
     container: devkitpro/devkita64:latest
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         version: [original, parche]
     steps:
       - name: Herramientas
-        continue-on-error: true
         run: |
-          if command -v apt-get >/dev/null 2>&1; then
-            apt-get update || true
-            apt-get install -y git curl unzip imagemagick || true
-          fi
-          if command -v pacman >/dev/null 2>&1; then
-            pacman -Sy --noconfirm --needed git curl unzip imagemagick || true
-          fi
-          if command -v dkp-pacman >/dev/null 2>&1; then
-            dkp-pacman -S --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat || \
-            dkp-pacman -Sy --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat || true
-          fi
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
+          apt-get update
+          apt-get install -y git curl unzip imagemagick
+          dkp-pacman -Sy --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat || echo "AVISO: dkp-pacman fallo, se usa lo que trae la imagen"
 
       - name: Descargar el port (v1.0.1)
         run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
           git clone https://github.com/BanhMi93P/miside-nx port
           git -C port checkout v1.0.1
+
+      - name: Ajuste para libnx nuevo
+        run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
+          # El autor compilaba con libnx 4.9.0 y reservaba 15 ranuras TLS para
+          # esquivar un fallo del firmware 21+. libnx nuevo ya lo corrige y solo
+          # tiene 12 ranuras: la reserva las agotaba y el juego se cerraba al abrir.
+          sed -i 's/i < 15; i++/i < 0; i++/' port/source/main.c
+          grep -q 'i < 0; i++' port/source/main.c
 
       - name: Aplicar parche
         if: matrix.version == 'parche'
         run: |
-          cat <<'PATCH_EOF' > /tmp/miside.patch
-          diff --git a/source/config.h b/source/config.h
-          index 1c068f8..ffd567c 100644
-          --- a/source/config.h
-          +++ b/source/config.h
-          @@ -83,7 +83,7 @@
-           
-           /* Stack-region overcommit arena (libc_shim.c). */
-           #define OC_WINDOW_BYTES     ((size_t)2048 * 1024 * 1024)  /* was 1536; virtual only */
-          -#define OC_POOL_BYTES       ((size_t) 960 * 1024 * 1024)  /* physical commit pool with svcUnmapMemory reclaim */
-          +#define OC_POOL_BYTES       ((size_t) 896 * 1024 * 1024)  /* physical commit pool with svcUnmapMemory reclaim */
-           #define MMAP_VIRT_RESERVE   ((size_t)6144 * 1024 * 1024)
-           #define OVERCOMMIT_HEAP_MB  608u
-           
-          diff --git a/source/sd2_boot.c b/source/sd2_boot.c
-          index 3fac02f..055ae7b 100644
-          --- a/source/sd2_boot.c
-          +++ b/source/sd2_boot.c
-          @@ -21,6 +21,8 @@
-           #include <stdint.h>
-           #include <stdbool.h>
-           #include <string.h>
-          +#include <malloc.h>
-          +#include <unistd.h>
-           #include <time.h>
-           #include <switch.h>
-           
-          @@ -410,8 +412,16 @@ int cp_boot_and_run(void) {
-                             frames * 1e9 / (double)(t - last_log),
-                             cp_time_now(), cp_time_delta(), cp_time_frames());
-               }
-          -      debugPrintf("[gpua] live=%u MB peak=%u MB\n",
-          -                  cp_gpua_live_mb(), cp_gpua_peak_mb());
-          +      {
-          +        /* free memory left in the newlib heap: freed blocks + not yet claimed */
-          +        extern char *fake_heap_end;
-          +        struct mallinfo mi = mallinfo();
-          +        size_t heap_free = (size_t)mi.fordblks +
-          +                           (size_t)(fake_heap_end - (char *)sbrk(0));
-          +        debugPrintf("[mem] gpua live=%u MB peak=%u MB | newlib free=%u MB\n",
-          +                    cp_gpua_live_mb(), cp_gpua_peak_mb(),
-          +                    (unsigned)(heap_free >> 20));
-          +      }
-               frames = 0;
-               last_log = t;
-             }
-          diff --git a/source/sd2_gpuarena.c b/source/sd2_gpuarena.c
-          index c414b15..3f483e2 100644
-          --- a/source/sd2_gpuarena.c
-          +++ b/source/sd2_gpuarena.c
-          @@ -53,7 +53,7 @@ extern void  __real_free(void *p);
-            * its buffers are ~3.5 MB rather than PvZ's ~8 MB, and it needs far less than
-            * PvZ's 1152 MB -- but the arena costs only address space it would otherwise
-            * have fragmented, so start generous. */
-          -#define GPUA_BYTES ((size_t)832 * 1024 * 1024)
-          +#define GPUA_BYTES ((size_t)704 * 1024 * 1024)
-           #define GPUA_FLOOR ((size_t)96 * 1024 * 1024)
-           /* Below this, newlib is fine: small allocations do not cause the large-run
-            * fragmentation this arena exists to prevent. */
-          PATCH_EOF
-          git -C port apply --ignore-space-change --ignore-whitespace /tmp/miside.patch
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
+          echo "ZGlmZiAtLWdpdCBhL3NvdXJjZS9jb25maWcuaCBiL3NvdXJjZS9jb25maWcuaAppbmRleCAxYzA2OGY4Li5mZmQ1NjdmIDEwMDY0NAotLS0gYS9zb3VyY2UvY29uZmlnLmgKKysrIGIvc291cmNlL2NvbmZpZy5oCkBAIC04Myw3ICs4Myw3IEBACiAKIC8qIFN0YWNrLXJlZ2lvbiBvdmVyY29tbWl0IGFyZW5hIChsaWJjX3NoaW0uYykuICovCiAjZGVmaW5lIE9DX1dJTkRPV19CWVRFUyAgICAgKChzaXplX3QpMjA0OCAqIDEwMjQgKiAxMDI0KSAgLyogd2FzIDE1MzY7IHZpcnR1YWwgb25seSAqLwotI2RlZmluZSBPQ19QT09MX0JZVEVTICAgICAgICgoc2l6ZV90KSA5NjAgKiAxMDI0ICogMTAyNCkgIC8qIHBoeXNpY2FsIGNvbW1pdCBwb29sIHdpdGggc3ZjVW5tYXBNZW1vcnkgcmVjbGFpbSAqLworI2RlZmluZSBPQ19QT09MX0JZVEVTICAgICAgICgoc2l6ZV90KSA4OTYgKiAxMDI0ICogMTAyNCkgIC8qIHBoeXNpY2FsIGNvbW1pdCBwb29sIHdpdGggc3ZjVW5tYXBNZW1vcnkgcmVjbGFpbSAqLwogI2RlZmluZSBNTUFQX1ZJUlRfUkVTRVJWRSAgICgoc2l6ZV90KTYxNDQgKiAxMDI0ICogMTAyNCkKICNkZWZpbmUgT1ZFUkNPTU1JVF9IRUFQX01CICA2MDh1CiAKZGlmZiAtLWdpdCBhL3NvdXJjZS9zZDJfYm9vdC5jIGIvc291cmNlL3NkMl9ib290LmMKaW5kZXggM2ZhYzAyZi4uMDU1YWU3YiAxMDA2NDQKLS0tIGEvc291cmNlL3NkMl9ib290LmMKKysrIGIvc291cmNlL3NkMl9ib290LmMKQEAgLTIxLDYgKzIxLDggQEAKICNpbmNsdWRlIDxzdGRpbnQuaD4KICNpbmNsdWRlIDxzdGRib29sLmg+CiAjaW5jbHVkZSA8c3RyaW5nLmg+CisjaW5jbHVkZSA8bWFsbG9jLmg+CisjaW5jbHVkZSA8dW5pc3RkLmg+CiAjaW5jbHVkZSA8dGltZS5oPgogI2luY2x1ZGUgPHN3aXRjaC5oPgogCkBAIC00MTAsOCArNDEyLDE2IEBAIGludCBjcF9ib290X2FuZF9ydW4odm9pZCkgewogICAgICAgICAgICAgICAgICAgICBmcmFtZXMgKiAxZTkgLyAoZG91YmxlKSh0IC0gbGFzdF9sb2cpLAogICAgICAgICAgICAgICAgICAgICBjcF90aW1lX25vdygpLCBjcF90aW1lX2RlbHRhKCksIGNwX3RpbWVfZnJhbWVzKCkpOwogICAgICAgfQotICAgICAgZGVidWdQcmludGYoIltncHVhXSBsaXZlPSV1IE1CIHBlYWs9JXUgTUJcbiIsCi0gICAgICAgICAgICAgICAgICBjcF9ncHVhX2xpdmVfbWIoKSwgY3BfZ3B1YV9wZWFrX21iKCkpOworICAgICAgeworICAgICAgICAvKiBmcmVlIG1lbW9yeSBsZWZ0IGluIHRoZSBuZXdsaWIgaGVhcDogZnJlZWQgYmxvY2tzICsgbm90IHlldCBjbGFpbWVkICovCisgICAgICAgIGV4dGVybiBjaGFyICpmYWtlX2hlYXBfZW5kOworICAgICAgICBzdHJ1Y3QgbWFsbGluZm8gbWkgPSBtYWxsaW5mbygpOworICAgICAgICBzaXplX3QgaGVhcF9mcmVlID0gKHNpemVfdCltaS5mb3JkYmxrcyArCisgICAgICAgICAgICAgICAgICAgICAgICAgICAoc2l6ZV90KShmYWtlX2hlYXBfZW5kIC0gKGNoYXIgKilzYnJrKDApKTsKKyAgICAgICAgZGVidWdQcmludGYoIlttZW1dIGdwdWEgbGl2ZT0ldSBNQiBwZWFrPSV1IE1CIHwgbmV3bGliIGZyZWU9JXUgTUJcbiIsCisgICAgICAgICAgICAgICAgICAgIGNwX2dwdWFfbGl2ZV9tYigpLCBjcF9ncHVhX3BlYWtfbWIoKSwKKyAgICAgICAgICAgICAgICAgICAgKHVuc2lnbmVkKShoZWFwX2ZyZWUgPj4gMjApKTsKKyAgICAgIH0KICAgICAgIGZyYW1lcyA9IDA7CiAgICAgICBsYXN0X2xvZyA9IHQ7CiAgICAgfQpkaWZmIC0tZ2l0IGEvc291cmNlL3NkMl9ncHVhcmVuYS5jIGIvc291cmNlL3NkMl9ncHVhcmVuYS5jCmluZGV4IGM0MTRiMTUuLjNmNDgzZTIgMTAwNjQ0Ci0tLSBhL3NvdXJjZS9zZDJfZ3B1YXJlbmEuYworKysgYi9zb3VyY2Uvc2QyX2dwdWFyZW5hLmMKQEAgLTUzLDcgKzUzLDcgQEAgZXh0ZXJuIHZvaWQgIF9fcmVhbF9mcmVlKHZvaWQgKnApOwogICogaXRzIGJ1ZmZlcnMgYXJlIH4zLjUgTUIgcmF0aGVyIHRoYW4gUHZaJ3MgfjggTUIsIGFuZCBpdCBuZWVkcyBmYXIgbGVzcyB0aGFuCiAgKiBQdloncyAxMTUyIE1CIC0tIGJ1dCB0aGUgYXJlbmEgY29zdHMgb25seSBhZGRyZXNzIHNwYWNlIGl0IHdvdWxkIG90aGVyd2lzZQogICogaGF2ZSBmcmFnbWVudGVkLCBzbyBzdGFydCBnZW5lcm91cy4gKi8KLSNkZWZpbmUgR1BVQV9CWVRFUyAoKHNpemVfdCk4MzIgKiAxMDI0ICogMTAyNCkKKyNkZWZpbmUgR1BVQV9CWVRFUyAoKHNpemVfdCk3MDQgKiAxMDI0ICogMTAyNCkKICNkZWZpbmUgR1BVQV9GTE9PUiAoKHNpemVfdCk5NiAqIDEwMjQgKiAxMDI0KQogLyogQmVsb3cgdGhpcywgbmV3bGliIGlzIGZpbmU6IHNtYWxsIGFsbG9jYXRpb25zIGRvIG5vdCBjYXVzZSB0aGUgbGFyZ2UtcnVuCiAgKiBmcmFnbWVudGF0aW9uIHRoaXMgYXJlbmEgZXhpc3RzIHRvIHByZXZlbnQuICovCg==" | base64 -d > parche.patch
+          git -C port apply ../parche.patch
 
       - name: Descargar Mesa 26.2.4 (Vulkan)
         run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
           curl -fsSL -o mesa.zip https://github.com/aeon1911/RDoom-NX/releases/download/deps-mesa-26.2.4-606441c9/mesa-26.2.4-switch-unified-horizon-sdk-606441c9.zip
           echo "937cbda82d411c3ca909aa977b3ced82d4e6070046ab016911b1ce84e58ca392  mesa.zip" | sha256sum -c
           unzip -q mesa.zip -d "$DEVKITPRO/mesa-switch-sdk"
 
       - name: Compilar
         run: |
+          exec > >(tee -a "$GITHUB_WORKSPACE/log.txt") 2>&1
           cd port
           mkdir -p temp
-          if ! command -v convert >/dev/null 2>&1 && ! command -v magick >/dev/null 2>&1; then
-            (pacman -S --noconfirm imagemagick || dkp-pacman -S --noconfirm imagemagick || true)
-          fi
-          if command -v convert >/dev/null 2>&1; then
-            convert icon.png -background black -flatten -resize '256x256!' temp/icon.jpg
-          fi
+          convert icon.png -background black -flatten -resize '256x256!' temp/icon.jpg
           make -j4
 
       - name: Guardar resultado
@@ -120,3 +64,11 @@ jobs:
         with:
           name: miside_nx-${{ matrix.version }}
           path: port/temp/miside_nx.nro
+
+      - name: Mostrar el error
+        if: failure()
+        run: |
+          msg="$( (grep -iE "error|fatal|no such|undefined|failed|cannot" log.txt | head -20; echo ---; tail -n 10 log.txt) | cut -c1-200)"
+          msg="${msg//'%'/'%25'}"
+          msg="${msg//$'\n'/'%0A'}"
+          echo "::error title=Fallo en ${{ matrix.version }}::$msg"
