@@ -13,15 +13,19 @@ jobs:
         version: [original, parche]
     steps:
       - name: Herramientas
+        continue-on-error: true
         run: |
-          apt-get update
-          apt-get install -y git curl unzip imagemagick
-          dkp-pacman -Sy --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat
-
-      - name: Descargar este repositorio
-        uses: actions/checkout@v4
-        with:
-          path: mio
+          if command -v apt-get >/dev/null 2>&1; then
+            apt-get update || true
+            apt-get install -y git curl unzip imagemagick || true
+          fi
+          if command -v pacman >/dev/null 2>&1; then
+            pacman -Sy --noconfirm --needed git curl unzip imagemagick || true
+          fi
+          if command -v dkp-pacman >/dev/null 2>&1; then
+            dkp-pacman -S --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat || \
+            dkp-pacman -Sy --noconfirm --needed switch-sdl2 switch-zlib switch-zstd switch-bzip2 switch-libpng switch-libexpat || true
+          fi
 
       - name: Descargar el port (v1.0.1)
         run: |
@@ -30,7 +34,68 @@ jobs:
 
       - name: Aplicar parche
         if: matrix.version == 'parche'
-        run: git -C port apply "$GITHUB_WORKSPACE/mio/miside-nx-prueba-memoria.patch"
+        run: |
+          cat <<'PATCH_EOF' > /tmp/miside.patch
+          diff --git a/source/config.h b/source/config.h
+          index 1c068f8..ffd567c 100644
+          --- a/source/config.h
+          +++ b/source/config.h
+          @@ -83,7 +83,7 @@
+           
+           /* Stack-region overcommit arena (libc_shim.c). */
+           #define OC_WINDOW_BYTES     ((size_t)2048 * 1024 * 1024)  /* was 1536; virtual only */
+          -#define OC_POOL_BYTES       ((size_t) 960 * 1024 * 1024)  /* physical commit pool with svcUnmapMemory reclaim */
+          +#define OC_POOL_BYTES       ((size_t) 896 * 1024 * 1024)  /* physical commit pool with svcUnmapMemory reclaim */
+           #define MMAP_VIRT_RESERVE   ((size_t)6144 * 1024 * 1024)
+           #define OVERCOMMIT_HEAP_MB  608u
+           
+          diff --git a/source/sd2_boot.c b/source/sd2_boot.c
+          index 3fac02f..055ae7b 100644
+          --- a/source/sd2_boot.c
+          +++ b/source/sd2_boot.c
+          @@ -21,6 +21,8 @@
+           #include <stdint.h>
+           #include <stdbool.h>
+           #include <string.h>
+          +#include <malloc.h>
+          +#include <unistd.h>
+           #include <time.h>
+           #include <switch.h>
+           
+          @@ -410,8 +412,16 @@ int cp_boot_and_run(void) {
+                             frames * 1e9 / (double)(t - last_log),
+                             cp_time_now(), cp_time_delta(), cp_time_frames());
+               }
+          -      debugPrintf("[gpua] live=%u MB peak=%u MB\n",
+          -                  cp_gpua_live_mb(), cp_gpua_peak_mb());
+          +      {
+          +        /* free memory left in the newlib heap: freed blocks + not yet claimed */
+          +        extern char *fake_heap_end;
+          +        struct mallinfo mi = mallinfo();
+          +        size_t heap_free = (size_t)mi.fordblks +
+          +                           (size_t)(fake_heap_end - (char *)sbrk(0));
+          +        debugPrintf("[mem] gpua live=%u MB peak=%u MB | newlib free=%u MB\n",
+          +                    cp_gpua_live_mb(), cp_gpua_peak_mb(),
+          +                    (unsigned)(heap_free >> 20));
+          +      }
+               frames = 0;
+               last_log = t;
+             }
+          diff --git a/source/sd2_gpuarena.c b/source/sd2_gpuarena.c
+          index c414b15..3f483e2 100644
+          --- a/source/sd2_gpuarena.c
+          +++ b/source/sd2_gpuarena.c
+          @@ -53,7 +53,7 @@ extern void  __real_free(void *p);
+            * its buffers are ~3.5 MB rather than PvZ's ~8 MB, and it needs far less than
+            * PvZ's 1152 MB -- but the arena costs only address space it would otherwise
+            * have fragmented, so start generous. */
+          -#define GPUA_BYTES ((size_t)832 * 1024 * 1024)
+          +#define GPUA_BYTES ((size_t)704 * 1024 * 1024)
+           #define GPUA_FLOOR ((size_t)96 * 1024 * 1024)
+           /* Below this, newlib is fine: small allocations do not cause the large-run
+            * fragmentation this arena exists to prevent. */
+          PATCH_EOF
+          git -C port apply --ignore-space-change --ignore-whitespace /tmp/miside.patch
 
       - name: Descargar Mesa 26.2.4 (Vulkan)
         run: |
@@ -42,7 +107,12 @@ jobs:
         run: |
           cd port
           mkdir -p temp
-          convert icon.png -background black -flatten -resize '256x256!' temp/icon.jpg
+          if ! command -v convert >/dev/null 2>&1 && ! command -v magick >/dev/null 2>&1; then
+            (pacman -S --noconfirm imagemagick || dkp-pacman -S --noconfirm imagemagick || true)
+          fi
+          if command -v convert >/dev/null 2>&1; then
+            convert icon.png -background black -flatten -resize '256x256!' temp/icon.jpg
+          fi
           make -j4
 
       - name: Guardar resultado
